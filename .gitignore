@@ -1,0 +1,18 @@
+/dist/
+*.exe
+*.test
+__pycache__/
+*.pyc
+.venv/
+
+# Локальный индекс и данные портативной сборки
+bsl-sync-data/
+sync.db
+sync.db-*
+*.sqlite
+*.sqlite3
+*-wal
+*-shm
+.deleted/
+.bslunpack-tmp-*
+*.log

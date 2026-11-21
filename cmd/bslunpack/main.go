@@ -14,7 +14,7 @@ import (
 	"bsl-sync-client/projectindex"
 )
 
-const usage = "bslunpack <CF/CFE> [--use-cache] [--force]\nbslunpack <папка проекта> [--force]\nРезультат создаётся рядом с исходным файлом или папкой.\nbslunpack unpack <CF/CFE> <проект> [--use-cache]\nbslunpack pack <проект> <CF/CFE> [--force]\nbslunpack reindex <проект>\nОбщие ключи: --db <SQLite> --json-progress"
+const usage = "bslunpack <CF/CFE> [--use-cache] [--force]\nbslunpack <папка проекта> [--force]\nРезультат создаётся рядом с исходным файлом или папкой.\nbslunpack unpack <CF/CFE> <проект> [--use-cache]\nbslunpack pack <проект> <CF/CFE> [--force]\nbslunpack reindex <проект>\nОбщие ключи: --db <SQLite> --json-progress\nbslunpack extract <CF/CFE> <новая папка> <путь файла>... [--json-progress]"
 
 func run(ctx context.Context, args []string, in io.Reader, out, diagnostics io.Writer) int {
 	if len(args) == 0 {
@@ -24,6 +24,9 @@ func run(ctx context.Context, args []string, in io.Reader, out, diagnostics io.W
 	if args[0] == "--help" || args[0] == "-h" {
 		fmt.Fprintln(out, usage)
 		return 0
+	}
+	if args[0] == "extract" {
+		return extract(ctx, args[1:], out, diagnostics)
 	}
 	if args[0] != "reindex" {
 		return convert(ctx, args, in, out, diagnostics)

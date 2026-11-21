@@ -1,0 +1,136 @@
+--- a/src/cli.rs
++++ b/src/cli.rs
+@@ -512,6 +512,9 @@
+     pub input: PathBuf,
+     /// Output directory for hierarchical XML sources.
+     pub output_dir: PathBuf,
++    /// Relative source path to render. Repeat to export several files with one reference context.
++    #[arg(long = "only-file", value_name = "PATH", conflicts_with_all = ["index", "update", "fail_on_opaque"])]
++    pub only_files: Vec<PathBuf>,
+     /// Stable source-storage profile recorded in the JSON report.
+     #[arg(long, default_value = "storage:cf-cli")]
+     pub profile: String,
+--- a/src/commands/cf.rs
++++ b/src/commands/cf.rs
+@@ -1239,12 +1239,14 @@
+     })?;
+     let export = match external {
+         Some(report) => report,
+-        None => crate::extension::export_packed_cf_archive_to_source(
+-            archive,
+-            &target,
+-            overwrite,
+-            args.source_version,
+-        )
++        None => crate::mssql_dump::with_source_file_selection(args.only_files.clone(), || {
++            crate::extension::export_packed_cf_archive_to_source(
++                archive,
++                &target,
++                overwrite,
++                args.source_version,
++            )
++        })
+         .map_err(|source| {
+             export_failure(
+                 &args,
+--- a/src/mssql_dump/mod.rs
++++ b/src/mssql_dump/mod.rs
+@@ -3097,8 +3097,12 @@
+         .collect::<BTreeMap<_, _>>();
+     let notes = export_entry_notes(&dumped.metadata_root_inventory, &dumped.source_assets);
+ 
+-    let mut entries = Vec::with_capacity(records.len());
++    let is_partial = SOURCE_FILE_SELECTION.with(|selection| !selection.borrow().is_empty());
++    let mut entries = Vec::with_capacity(if is_partial { successful.len() + failed.len() } else { records.len() });
+     for record in &records {
++        if is_partial && !successful.contains_key(&record.logical_name) && !failed.contains_key(&record.logical_name) {
++            continue;
++        }
+         if let Some(message) = failed.get(&record.logical_name) {
+             entries.push(StorageExportEntryReport::failed_packed(
+                 record.logical_name.clone(),
+@@ -3493,6 +3497,51 @@
+ }
+ 
+-#[allow(clippy::too_many_arguments)]
++thread_local! {
++    static SOURCE_FILE_SELECTION: std::cell::RefCell<Vec<PathBuf>> = const {
++        std::cell::RefCell::new(Vec::new())
++    };
++}
++
++/// Scope the debug export on the caller thread. The parallel row writer receives
++/// the selected rows explicitly after all reference indexes have been built.
++pub(crate) fn with_source_file_selection<T>(
++    paths: Vec<PathBuf>,
++    export: impl FnOnce() -> T,
++) -> T {
++    struct RestoreSelection(Vec<PathBuf>);
++    impl Drop for RestoreSelection {
++        fn drop(&mut self) {
++            SOURCE_FILE_SELECTION.with(|paths| paths.replace(std::mem::take(&mut self.0)));
++        }
++    }
++
++    let _restore = RestoreSelection(SOURCE_FILE_SELECTION.with(|previous| previous.replace(paths)));
++    export()
++}
++
++fn context_row_selected(
++    context: &DumpRowContext<'_>,
++    row: &ConfigRow,
++    paths: &[PathBuf],
++) -> bool {
++    if paths.is_empty() {
++        return true;
++    }
++    let id = &row.file_name;
++    let primary_asset = context.source_assets.get(id).map(|asset| &asset.primary_path);
++    paths.iter().any(|want| {
++        primary_asset.is_some_and(|path| path == want || want.starts_with(path.with_extension("")))
++            || context.module_text_paths.get(id) == Some(want)
++            || context.form_refs.get(id).is_some_and(|form| &form.relative_path == want)
++            || context.template_refs.get(id).is_some_and(|template| &template.relative_path == want)
++            || context.body_owners.get(id).is_some_and(|owner| owner.object_path.with_extension("xml") == *want)
++            || (want == Path::new("Configuration.xml")
++                && context.metadata_texts_by_file_name.get(id.as_str()).is_some_and(|text|
++                    parse_configuration_header_uuid(&text.text).is_some()))
++    })
++}
++
++#[allow(clippy::too_many_arguments)]
+ fn dump_table_rows_with_options_mode(
+     output_dir: &Path,
+     table: &str,
+@@ -4093,8 +4142,12 @@
+         ),
+         form_compatibility: form_compatibility_from_texts(metadata_texts, source_version),
+     };
++    let paths = SOURCE_FILE_SELECTION.with(|selection| selection.borrow().clone());
++    let selected_rows = rows.iter()
++        .filter(|row| context_row_selected(&context, row, &paths))
++        .collect::<Vec<_>>();
+     let dumped_rows = parallel::install(|| {
+-        rows.par_iter()
++        selected_rows.par_iter()
+             .map(|row| dump_table_row(&context, row))
+             .collect::<Vec<_>>()
+     })?;
+@@ -4108,7 +4161,7 @@
+     let mut source_asset_completeness = SourceAssetCompletenessReport::default();
+     let mut metadata_extraction_diagnostics = BTreeMap::new();
+     let mut failed_rows = Vec::new();
+-    for (row, dumped) in rows.iter().zip(dumped_rows) {
++    for (row, dumped) in selected_rows.into_iter().zip(dumped_rows) {
+         let dumped = match dumped {
+             Ok(dumped) => dumped,
+             Err(error) if continue_on_row_error => {
+@@ -4174,7 +4227,7 @@
+         source_assets.len() + source_asset_discovery_misses.len() + metadata_audit.misses.len(),
+     );
+ 
+-    if generate_config_dump_info {
++    if paths.is_empty() && generate_config_dump_info {
+         // Every real compiler-produced full-snapshot CF carries a `versions`
+         // service record (confirmed across the T1/T2/T3 native-evidence
+         // corpora); a storage image without one is not presenting a

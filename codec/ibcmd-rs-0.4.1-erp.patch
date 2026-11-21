@@ -1,0 +1,101 @@
+--- a/src/mssql_dump/form/xml_2_21_order.rs
++++ b/src/mssql_dump/form/xml_2_21_order.rs
+@@ -645,6 +645,7 @@
+             "SkipOnInput",
+             "Title",
+             "TitleTextColor",
++            "TitleBackColor",
+             "TitleFont",
+             "TitleLocation",
+             "TitleHeight",
+--- a/src/mssql_dump/config_dump_info.rs
++++ b/src/mssql_dump/config_dump_info.rs
+@@ -941,7 +941,8 @@
+         // taken for an unnameable child, and ConfigDumpInfo.xml is skipped
+         // whole. Reading it from the record that states it holds either way.
+         let configuration_identity = parse_configuration_header_uuid(&row.text);
+-        for (header, _) in
++        let _brace_jumps = register_brace_jumps([row.text.as_str()]);
++        for (header, marker_start) in
+             nested_headers_with_offsets_from_text(&row.text, &row.file_name, |_| true)
+         {
+             if version_ids.contains(header.uuid.as_str()) {
+@@ -958,11 +959,42 @@
+             {
+                 continue;
+             }
+-            let child_name = if let Some(child_name) = object_refs.get(&header.uuid) {
+-                child_name.clone()
+-            } else if row.kind.as_deref() == Some("DocumentJournal") {
+-                format!("{owner_name}.Column.{}", header.name)
+-            } else {
++            let is_owned = |name: &str| {
++                name.strip_prefix(owner_name)
++                    .is_some_and(|suffix| suffix.starts_with('.'))
++            };
++            let indexed_name = object_refs.get(&header.uuid);
++            let mut child_name = indexed_name.filter(|name| is_owned(name)).cloned();
++            if child_name.is_none() {
++                // A CF can reuse a nested UUID in different owners. Resolve the
++                // role from this record when the global index points elsewhere.
++                child_name = row.kind.as_deref().zip(row.header.as_ref()).and_then(
++                    |(kind, owner)| {
++                        super::refs::standalone_child_reference(
++                            kind,
++                            &owner.name,
++                            &owner.uuid,
++                            &row.text,
++                            marker_start,
++                            &header,
++                            &BTreeMap::new(),
++                            &BTreeMap::new(),
++                        )
++                        .filter(|name| is_owned(name))
++                    },
++                );
++            }
++            if child_name.is_none() && row.kind.as_deref() == Some("DocumentJournal") {
++                child_name = Some(format!("{owner_name}.Column.{}", header.name));
++            }
++            let Some(child_name) = child_name else {
++                if let Some(name) = indexed_name {
++                    bail!(
++                        "ConfigDumpInfo child {} ({name}) is not owned by {} ({owner_name})",
++                        header.uuid,
++                        row.file_name
++                    );
++                }
+                 unresolved_child_roles.insert(format!(
+                     "{} {}: {} ({})",
+                     row.kind.as_deref().unwrap_or("<unknown>"),
+@@ -972,26 +1004,15 @@
+                 ));
+                 continue;
+             };
+-            if !child_name
+-                .strip_prefix(owner_name)
+-                .is_some_and(|suffix| suffix.starts_with('.'))
+-            {
++            discovered_child_ids.insert(header.uuid.clone());
++            let owner_children = children_by_owner.entry(row.file_name.clone()).or_default();
++            if owner_children.insert(header.uuid.clone(), child_name).is_some() {
+                 bail!(
+-                    "ConfigDumpInfo child {} ({child_name}) is not owned by {} ({owner_name})",
++                    "ConfigDumpInfo child {} is repeated under {} ({owner_name})",
+                     header.uuid,
+                     row.file_name
+                 );
+             }
+-            if !discovered_child_ids.insert(header.uuid.clone()) {
+-                bail!(
+-                    "ConfigDumpInfo child {} is present under multiple metadata owners",
+-                    header.uuid
+-                );
+-            }
+-            children_by_owner
+-                .entry(row.file_name.clone())
+-                .or_default()
+-                .insert(header.uuid, child_name);
+         }
+     }
+ 

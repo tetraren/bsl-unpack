@@ -7,7 +7,7 @@ import json
 import os
 import stat
 import shutil
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import subprocess
 import sys
@@ -159,9 +159,10 @@ def extension_inventory(tree, entries, versions):
     (tree/"ConfigDumpInfo.xml").write_bytes(BOM_UTF8+('<?xml version="1.0" encoding="UTF-8"?>\n'+body).replace("\n","\r\n").encode())
 
 
-def unpack(exe, path, tree, tmp):
+def unpack(exe, path, tree, tmp, only=()):
     view,versions=adapted(path,tmp)
-    report=command(exe,"export",view,tree,"--platform","8.5.1")
+    selection = [arg for relative in only for arg in ("--only-file", relative)]
+    report=command(exe,"export",view,tree,"--platform","8.5.1",*selection)
     entries=report["export"]["storage"]["entries"]
     for row in entries:
         if row["disposition"]!="supported" and row["logical_name"] not in {"root","version","versions"}:
@@ -185,8 +186,35 @@ def unpack(exe, path, tree, tmp):
                 values=("CurrentOrLast","Auto","true")
                 defaults="".join(f"\r\n\t<{f}>{v}</{f}>" for f,v in zip(fields,values))
                 dest.write_bytes(body[:at]+defaults.encode()+body[at:])
-    if versions:
+    if versions and not only:
         extension_inventory(tree,entries,versions)
+
+
+def extract(exe, container, target, tmp, paths):
+    selected = {}
+    for path in paths:
+        normalized = path.replace("\\", "/")
+        relative = PureWindowsPath(normalized)
+        if (relative.anchor or relative.is_reserved() or relative.as_posix() != normalized
+                or any(part in {"", ".", ".."} or part.endswith((".", " "))
+                       or any(c in part for c in '<>:"|?*') or PureWindowsPath(part).is_reserved()
+                       for part in normalized.split("/"))):
+            raise ValueError(f"Недопустимый относительный путь: {path}")
+        key = normalized.casefold()
+        if key == "configdumpinfo.xml":
+            raise ValueError("ConfigDumpInfo.xml создаётся при полной распаковке.")
+        if key in selected:
+            raise ValueError(f"Повторяющийся путь: {path}")
+        selected[key] = normalized
+    unpack(exe, container, tmp / "selected", tmp, selected.values())
+    target.mkdir()
+    for path in selected.values():
+        src = tmp / "selected" / path
+        if not src.is_file():
+            raise ValueError(f"Выгрузка не создала файл: {path}")
+        dest = target / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        src.rename(dest)
 
 
 def check_tree(source, result):
@@ -249,16 +277,21 @@ def pack(exe, source, output, tmp, database=None):
 
 if __name__=="__main__":
     ap=argparse.ArgumentParser()
-    ap.add_argument("operation",choices=["unpack","pack"])
+    ap.add_argument("operation",choices=["unpack","pack","extract"])
     ap.add_argument("source",type=Path)
     ap.add_argument("target",type=Path)
     ap.add_argument("tmp",type=Path)
     ap.add_argument("engine",type=Path)
     ap.add_argument("--db",type=Path)
+    ap.add_argument("--file", action="append", default=[])
     args=ap.parse_args()
     try:
         if args.operation=="unpack":
             unpack(args.engine,args.source,args.target,args.tmp)
+        elif args.operation=="extract":
+            if not args.file:
+                raise ValueError("Укажите пути к файлам для выборочной распаковки.")
+            extract(args.engine, args.source, args.target, args.tmp, args.file)
         else:
             pack(args.engine,args.source,args.target,args.tmp,args.db)
     except Exception as error:

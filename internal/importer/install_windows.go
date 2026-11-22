@@ -225,29 +225,14 @@ func Apply(ctx context.Context, db *sql.DB, dbPath, folder, decoded, identity st
 	folded := map[string]string{}
 	var paths []string
 	buf := make([]byte, 256<<10)
-	err = fs.WalkDir(input.FS(), ".", func(name string, d fs.DirEntry, e error) error {
-		if e != nil || name == "." {
-			return e
-		}
-		key := strings.ToUpper(name)
-		if !safeName(name) || folded[key] != "" || strings.HasPrefix(strings.ToLower(d.Name()), ".bslunpack-tmp-") {
-			return fmt.Errorf("недопустимый путь %s", name)
-		}
-		folded[key] = name
+	err = walkDecoded(ctx, input, folded, func(name string, dir bool) error {
 		local := filepath.Join(folder, filepath.FromSlash(name))
 		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
 			if strings.EqualFold(local, dbPath+suffix) {
 				return fmt.Errorf("путь SQLite в контейнере %s", name)
 			}
 		}
-		info, e := d.Info()
-		if e != nil {
-			return e
-		}
-		if projectindex.IsLink(info) {
-			return fmt.Errorf("ссылка: %s", name)
-		}
-		if d.IsDir() {
+		if dir {
 			return nil
 		}
 		f, e := projectindex.Observe(ctx, input, name, buf)

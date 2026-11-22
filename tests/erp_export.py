@@ -15,6 +15,8 @@ FORM = Path("DataProcessors/РаботаСРезультатамиОбмена/F
 LF = "{http://v8.1c.ru/8.3/xcf/logform}"
 V8UI = "{http://v8.1c.ru/8.1/data/ui}"
 DUMP = "{http://v8.1c.ru/8.3/xcf/dumpinfo}"
+MD = "{http://v8.1c.ru/8.3/MDClasses}"
+MXL = "{http://v8.1c.ru/8.2/data/spreadsheet}"
 SHARED_ID = "101a1a01-0001-4001-a001-000000000002"
 
 
@@ -42,8 +44,39 @@ def verify_form_properties(tree):
     assert table is not None and table.findtext(LF + "ComplexSettingsViewMode") == "Show", settings
 
 
+def verify_form_and_palette_values(tree):
+    form = tree / "Documents/УведомлениеОВвозеПрослеживаемыхТоваров/Forms/ФормаПараметровСопроводительногоДокумента.xml"
+    purposes = ET.parse(form).find(f".//{MD}UsePurposes")
+    assert purposes is not None and len(purposes) == 0 and not (purposes.text or "").strip(), form
+
+    form = tree / "Reports/ФактическиеЗатратыГОЗ/Forms/ФормаОтчета/Ext/Form.xml"
+    report = ET.parse(form)
+    for name in ("Группировка", "ДополнительныеПоля", "Отборы"):
+        table = report.find(f".//{LF}Table[@name='{name}']")
+        assert table is not None, (form, name)
+        handler = table.findtext(f"{LF}Events/{LF}Event[@name='OnChange']")
+        assert handler == name + "ПриИзменении", (form, name, handler)
+
+    form = tree / "DataProcessors/ИнтерфейсДокументовЭДО/Forms/ТекущиеДелаПоЭДО/Ext/Form.xml"
+    fields = [node.text or "" for node in ET.parse(form).findall(f".//{LF}UseAlways/{LF}Field")]
+    for name in ("ВходящиеЭД", "ИсходящиеЭД", "ОтправитьЭД"):
+        assert [field for field in fields if name + ".ПометкаУдаления" in field] == [
+            name + ".ПометкаУдаления"], (form, name)
+
+    template = tree / "DataProcessors/ПечатьСтатусовТоваровФСС/Templates/ПФ_MXL_ДанныеПроверкиТоваровФСС/Ext/Template.xml"
+    spreadsheet = ET.parse(template)
+    assert spreadsheet.findtext(f"{MXL}groupsBackColor") == "style:FieldAlternativeBackColor", template
+    assert spreadsheet.findtext(f"{MXL}groupsColor") == "style:FieldAlternativeBackColor", template
+    assert sum(node.text == "pal:Gray" for node in spreadsheet.iter(MXL + "backColor")) == 4, template
+
+    template = tree / "Reports/ДиагностикаЭтапаПроизводства/Templates/ДиагностикаЭтапа/Ext/Template.xml"
+    colors = [node.text for node in ET.parse(template).iter(MXL + "backColor")]
+    assert colors.count("d3p1:SkyBlue") == 1, template
+
+
 def verify(tree):
     verify_form_properties(tree)
+    verify_form_and_palette_values(tree)
     label = ET.parse(tree / FORM).find(f".//{LF}LabelField[@id='95']")
     assert label is not None, FORM
     assert label.findtext(LF + "TitleBackColor") == "style:ЦветФонаШапкиТаблицыБежевый"

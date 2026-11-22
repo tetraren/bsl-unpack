@@ -16,6 +16,11 @@ try {
     }
     & $GoExecutable build -mod=readonly -trimpath -ldflags '-s -w' -o (Join-Path $OutputDirectory 'bslunpack.exe') ./cmd/bslunpack
     if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать bslunpack.exe' }
+    if (!$CodecArchives) {
+        foreach ($scriptName in 'xml_codec.py', 'storage.py', 'forms851.py') {
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot "codec/$scriptName") -Destination (Join-Path $OutputDirectory "codec/$scriptName") -Force
+        }
+    }
 } finally {
     Pop-Location
 }

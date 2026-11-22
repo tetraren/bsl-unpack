@@ -36,6 +36,12 @@ def prepare_files(wheel, target):
         with ZipFile(source) as archive:
             target.mkdir(parents=True, exist_ok=False)
             archive.extractall(target)
+    patch_module(target, "index.py", [
+        (r"detail=f'{path}\{file_name}',", r"detail=f'{path}\\{file_name}',"),
+    ])
+    patch_module(target, "MetaObject/__init__.py", [
+        (r"re.compile('^[^.]+\.json$')", r"re.compile(r'^[^.]+\.json$')"),
+    ])
     patch_module(target, "decoder.py", [
         ("if obj_version.startswith('803'):", "if obj_version.startswith('803') or obj_version == '80501':")
     ])

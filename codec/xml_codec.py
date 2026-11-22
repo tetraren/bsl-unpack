@@ -159,10 +159,16 @@ def extension_inventory(tree, entries, versions):
     (tree/"ConfigDumpInfo.xml").write_bytes(BOM_UTF8+('<?xml version="1.0" encoding="UTF-8"?>\n'+body).replace("\n","\r\n").encode())
 
 
-def unpack(exe, path, tree, tmp, only=()):
+def unpack(exe, path, tree, tmp, only=(), progress=None):
+    if progress:
+        progress("xml_prepare")
     view,versions=adapted(path,tmp)
     selection = [arg for relative in only for arg in ("--only-file", relative)]
+    if progress:
+        progress("xml_write")
     report=command(exe,"export",view,tree,"--platform","8.5.1",*selection)
+    if progress:
+        progress("xml_finalize")
     entries=report["export"]["storage"]["entries"]
     for row in entries:
         if row["disposition"]!="supported" and row["logical_name"] not in {"root","version","versions"}:
@@ -172,14 +178,14 @@ def unpack(exe, path, tree, tmp, only=()):
             if rel.parts[0]!="Documents" or rel.name!="Form.xml":
                 continue
             dest=tree/rel
-            doc=ET.parse(dest).getroot()
+            body=dest.read_bytes()
+            doc=ET.fromstring(body)
             main=next((a for a in doc.findall(LF+"Attributes/"+LF+"Attribute") if a.findtext(LF+"MainAttribute")=="true"),None)
             if main is None or not (main.findtext(LF+"Type/"+V8+"Type") or "").startswith("cfg:DocumentObject."):
                 continue
             # The native XML writer emits the document object's implicit posting defaults.
             fields=("AutoTime","UsePostingMode","RepostOnWrite")
             if all(doc.find(LF+f) is None for f in fields):
-                body=dest.read_bytes()
                 at=body.find(b"\r\n\t<AutoCommandBar ")
                 if at<0:
                     raise ValueError("Неподдерживаемое расположение командной панели "+p)
@@ -284,10 +290,13 @@ if __name__=="__main__":
     ap.add_argument("engine",type=Path)
     ap.add_argument("--db",type=Path)
     ap.add_argument("--file", action="append", default=[])
+    ap.add_argument("--json-progress", action="store_true")
     args=ap.parse_args()
     try:
         if args.operation=="unpack":
-            unpack(args.engine,args.source,args.target,args.tmp)
+            def progress(stage):
+                print(json.dumps({"event": "progress", "stage": stage}), flush=True)
+            unpack(args.engine,args.source,args.target,args.tmp,progress=progress if args.json_progress else None)
         elif args.operation=="extract":
             if not args.file:
                 raise ValueError("Укажите пути к файлам для выборочной распаковки.")

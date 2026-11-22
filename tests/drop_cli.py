@@ -18,6 +18,7 @@ def run(exe, lab):
                                 cwd=cwd, input=answer, capture_output=True,
                                 encoding="utf-8", timeout=90)
         assert result.returncode == expected, (result.returncode, result.stderr)
+        assert "SyntaxWarning: invalid escape sequence" not in result.stderr, result.stderr
         events = [json.loads(line) for line in result.stdout.splitlines()]
         return (events[-1] if events else {}), result.stderr
 

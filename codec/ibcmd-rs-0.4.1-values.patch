@@ -1,0 +1,192 @@
+--- a/src/compiler/bodies/mxl_native.rs
++++ b/src/compiler/bodies/mxl_native.rs
+@@ -46,6 +46,7 @@
+ const REFERENCE_VALUE_TYPE: &str = "3031edd8-c3df-47b2-98ca-47f628d4ec18";
+ const STRUCTURE_VALUE_TYPE: &str = "4238019d-7e49-4fc9-91db-b6b951d5cf8e";
+ const ARRAY_VALUE_TYPE: &str = "51e7a0d2-530b-11d4-b98a-008048da3034";
++const PALETTE_COLORS_NS: &str = "http://v8.1c.ru/8.1/data/ui/colors/palette";
+ const WEB_COLORS_NS: &str = "http://v8.1c.ru/8.1/data/ui/colors/web";
+ const WINDOWS_COLORS_NS: &str = "http://v8.1c.ru/8.1/data/ui/colors/windows";
+ const CURRENT_CONFIG_NS: &str = "http://v8.1c.ru/8.1/data/enterprise/current-config";
+@@ -317,6 +318,16 @@
+                     .pop()
+                     .ok_or_else(|| anyhow!("SpreadsheetDocument XML closes an unopened element"))?;
+                 node.span.1 = reader.buffer_position() as usize;
++                // A palette QName usually inherits its prefix from the document.
++                if node.name.ends_with("Color")
++                    && let Some((prefix, _)) = node.text.trim().split_once(':')
++                    && node.own_namespace(prefix).is_none()
++                    && stack.iter().rev().find_map(|parent| parent.own_namespace(prefix))
++                        == Some(PALETTE_COLORS_NS)
++                {
++                    node.attributes
++                        .push((format!("xmlns:{prefix}"), PALETTE_COLORS_NS.to_owned()));
++                }
+                 match stack.last_mut() {
+                     Some(parent) => parent.children.push(node),
+                     None => root = Some(node),
+@@ -2325,6 +2336,13 @@
+             bail!("colour {spelled} has no writer");
+         };
+         match namespace {
++            Some(PALETTE_COLORS_NS) => {
++                let code = super::form_native::PALETTE_COLORS_8_5_1
++                    .iter()
++                    .find_map(|&(candidate, code)| (candidate == name).then_some(code))
++                    .ok_or_else(|| anyhow!("unknown 8.5 palette colour {name}"))?;
++                Ok((format!("{{4,4,{{{code}}},5}}"), None))
++            }
+             Some(WEB_COLORS_NS) => {
+                 let code = web_color_code(name)
+                     .ok_or_else(|| anyhow!("web colour {name} has no stored code"))?;
+@@ -3090,6 +3108,7 @@
+         "RoyalBlue" => 121,
+         "SaddleBrown" => 122,
+         "Silver" => 128,
++        "SkyBlue" => 129,
+         "SlateBlue" => 130,
+         "SlateGray" => 131,
+         "SteelBlue" => 134,
+--- a/src/mssql_dump/form_body.rs
++++ b/src/mssql_dump/form_body.rs
+@@ -951,6 +951,8 @@
+     }
+     xml
+ }
++
++const FORM_ON_CHANGE_UUID: &str = "fe115cc8-9e33-4684-a166-bd5136fe7a9f";
+ 
+ /// The class uuid every form item's `{id, uuid}` identity carries.
+ const FORM_ITEM_IDENTITY_UUID: &str = "02023637-7868-4a5f-8576-835a76e0c9ba";
+@@ -4289,7 +4291,7 @@
+         // Platform event identifiers, not infobase metadata object identifiers.
+         "3b644f4f-055f-4808-bdc6-a50ce895e4d9" => Some("NewWriteProcessing"),
+         "e91128e6-621d-4dc8-b12e-bd65aeb37e2d" => Some("OnUpdateUserSettingSetAtServer"),
+-        "fe115cc8-9e33-4684-a166-bd5136fe7a9f" => Some("OnChange"),
++        FORM_ON_CHANGE_UUID => Some("OnChange"),
+         // Six more platform event identifiers, each read off the native
+         // "1С:Управление торговлей" 11.5.27.75 tree: the platform names the
+         // event whose handler our decoder already emits verbatim beside the
+@@ -8315,7 +8317,19 @@
+     if let Some(alias) = &main_table_alias
+         && form_dynamic_list_reference_alias_loses_key(selection, alias, reference_name)
+     {
+-        return Some(BTreeSet::new());
++        if declarations.and_then(|index| index.declares_table(&base_table)) != Some(true) {
++            return Some(BTreeSet::new());
++        }
++        // Native 8.5 still exposes these main-table fields with a renamed Ref,
++        // including in a query without a WHERE clause.
++        candidates.retain(|name| match kind {
++            "Catalog" => matches!(name.as_str(), "ПометкаУдаления" | "DeletionMark"),
++            "Document" => matches!(
++                name.as_str(),
++                "ПометкаУдаления" | "DeletionMark" | "Дата" | "Date" | "Проведен" | "Posted"
++            ),
++            _ => false,
++        });
+     }
+     let mut fields = BTreeSet::new();
+     for name in candidates {
+@@ -23850,7 +23864,8 @@
+         .map(|(value, _)| value)
+         .unwrap_or_else(|| field.to_string());
+     let identifier = identifier.trim();
+-    if !names_events && is_uuid_text(identifier) {
++    // OnChange belongs to the table even when its DataPath is absent.
++    if !names_events && identifier != FORM_ON_CHANGE_UUID && is_uuid_text(identifier) {
+         return Some(identifier.to_string());
+     }
+     match identifier {
+@@ -23890,7 +23905,7 @@
+         "c676f87f-6c33-4dba-aad8-0526726d1bcf" => Some("OnHover".to_string()),
+         "9d59f117-9183-4044-be98-829c9cd48754" => Some("MultipleValuesAdd".to_string()),
+         "147fd867-8f22-4463-939d-4b48c5860c89" => Some("OnSelectedRowsSetChange".to_string()),
+-        "fe115cc8-9e33-4684-a166-bd5136fe7a9f" => Some("OnChange".to_string()),
++        FORM_ON_CHANGE_UUID => Some("OnChange".to_string()),
+         "97365900-eadf-4dfd-a9aa-fbb9ecabd079" => Some("OnGetDataAtServer".to_string()),
+         "BeforeAddRow" => Some("BeforeAddRow".to_string()),
+         "2391e7b8-7235-45d7-ab7e-6ff3dc086396" => Some("BeforeAddRow".to_string()),
+--- a/src/mssql_dump/forms.rs
++++ b/src/mssql_dump/forms.rs
+@@ -401,6 +401,9 @@
+ 
+ fn parse_form_use_purposes(value: Option<&str>) -> Option<Vec<&'static str>> {
+     let fields = split_1c_braced_fields(value?, 0)?;
++    if matches!(fields.as_slice(), [count] if count.trim() == "0") {
++        return Some(Vec::new());
++    }
+     let mut purposes = Vec::new();
+     for field in fields.iter().skip(1) {
+         let item_fields = split_1c_braced_fields(field, 0)?;
+@@ -469,18 +472,22 @@
+     }
+     xml.push_str(&format!(
+         "\t\t\t<FormType>{}</FormType>\r\n\
+-\t\t\t<IncludeHelpInContents>{}</IncludeHelpInContents>\r\n\
+-\t\t\t<UsePurposes>\r\n",
++\t\t\t<IncludeHelpInContents>{}</IncludeHelpInContents>\r\n",
+         form_type.xml_name(),
+         xml_bool(properties.include_help_in_contents)
+     ));
+-    for purpose in &properties.use_purposes {
+-        xml.push_str(&format!(
+-            "\t\t\t\t<v8:Value xsi:type=\"app:ApplicationUsePurpose\">{}</v8:Value>\r\n",
+-            escape_xml_element_text(purpose)
+-        ));
+-    }
+-    xml.push_str("\t\t\t</UsePurposes>\r\n");
++    if properties.use_purposes.is_empty() {
++        xml.push_str("\t\t\t<UsePurposes/>\r\n");
++    } else {
++        xml.push_str("\t\t\t<UsePurposes>\r\n");
++        for purpose in &properties.use_purposes {
++            xml.push_str(&format!(
++                "\t\t\t\t<v8:Value xsi:type=\"app:ApplicationUsePurpose\">{}</v8:Value>\r\n",
++                escape_xml_element_text(purpose)
++            ));
++        }
++        xml.push_str("\t\t\t</UsePurposes>\r\n");
++    }
+     if source_version == InfobaseConfigSourceVersion::V2_21 {
+         xml.push_str(
+             "\t\t\t<UseInInterfaceCompatibilityMode>Any</UseInInterfaceCompatibilityMode>\r\n",
+--- a/src/mssql_dump/moxel.rs
++++ b/src/mssql_dump/moxel.rs
+@@ -10761,7 +10761,7 @@
+     let mut candidates = Vec::new();
+     for (start, count_field) in fields.iter().enumerate() {
+         // A canonical positive count is a scalar of digits with no leading
+-        // zero, and the run's first slot is `{3, kind, payload}`.
++        // zero. The first slot is a colour tuple (four members for the 8.5 palette).
+         let count = match shapes.map(|shapes| shapes.shapes[start].scalar_usize()) {
+             Some(Err(()) | Ok(Some(0))) => continue,
+             Some(Ok(Some(count))) => count,
+@@ -10776,7 +10776,7 @@
+             continue;
+         }
+         if !root_shape_allows(shapes, start + 1, |shape| {
+-            shape.len == 3 && shape.leads_with(3)
++            (shape.len == 3 && shape.leads_with(3)) || (shape.len == 4 && shape.leads_with(4))
+         }) {
+             continue;
+         }
+@@ -10908,6 +10908,10 @@
+     object_refs: &BTreeMap<String, String>,
+ ) -> Option<Option<String>> {
+     let fields = split_1c_braced_fields(text, 0)?;
++    if fields.len() == 4 && fields[0].trim() == "4" {
++        return super::form::layout_8_5_1::palette_color_8_5_1(text)
++            .map(|name| Some(name.to_owned()));
++    }
+     if fields.len() != 3 || fields.first()?.trim() != "3" {
+         return None;
+     }
+@@ -11285,6 +11289,7 @@
+         121 => "RoyalBlue",
+         122 => "SaddleBrown",
+         128 => "Silver",
++        129 => "SkyBlue",
+         130 => "SlateBlue",
+         // `Reports/ОценкаРискаНалоговойПроверки/Templates/МакетОтчета` carries
+         // `131` as its only kind-2 slot and publishes `SlateGray` five times

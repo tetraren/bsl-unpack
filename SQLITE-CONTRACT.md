@@ -45,7 +45,7 @@
 | `examples/TestBSL` | `CommonPictures/pony/Ext/Picture/Picture.png`, 361 347 байт | Из 19 файлов клиент выбирает 18. `Picture.xml` в списке, PNG отсутствует. |
 | `examples/TestBSLext` | `CommonPictures/ext_pony/Ext/Picture/Picture.png`, 869 210 байт | Из 11 файлов клиент выбирает 10. `Picture.xml` в списке, PNG отсутствует. |
 
-Проверено локальными тестами на обеих реальных выгрузках. В каждом `Picture.xml` есть ссылка на `Picture.png`. Клиент пропускает PNG при сканировании, Hub отклоняет путь PNG в `add`, `modify` и `delete`. XML проходит обе проверки. В серверном дереве, созданном только текущим Sync API, XML-ссылка остаётся без файла. [Фильтр клиента](../BSLSyncClient/internal/syncclient/protocol.go#L124) · [Проверка плана Hub](../prototype/hub/sync_protocol.go#L89) · [Ссылка в CF-выгрузке](../examples/TestBSL/CommonPictures/pony/Ext/Picture.xml#L4) · [Ссылка в CFE-выгрузке](../examples/TestBSLext/CommonPictures/ext_pony/Ext/Picture.xml#L4)
+Проверено локальными тестами на обеих реальных выгрузках. В каждом `Picture.xml` есть ссылка на `Picture.png`. Клиент пропускает PNG при сканировании, Hub отклоняет путь PNG в `add`, `modify` и `delete`. XML проходит обе проверки. В серверном дереве, созданном только текущим Sync API, XML-ссылка остаётся без файла. [Фильтр клиента](../BSLSyncClient/internal/syncclient/protocol.go#L124) · [Проверка плана Hub](../BSLHub/src/hub/sync_protocol.go#L89) · [Ссылка в CF-выгрузке](../examples/TestBSL/CommonPictures/pony/Ext/Picture.xml#L4) · [Ссылка в CFE-выгрузке](../examples/TestBSLext/CommonPictures/ext_pony/Ext/Picture.xml#L4)
 
 ## Два назначения файлов и общий индекс для чтения
 

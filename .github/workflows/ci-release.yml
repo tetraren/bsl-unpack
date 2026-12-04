@@ -20,7 +20,7 @@ jobs:
           path: BSLunpack
       - uses: actions/checkout@v4
         with:
-          repository: ${{ github.repository_owner }}/BSLSyncClient
+          repository: ${{ github.repository_owner }}/bsl-sync-client
           ref: main
           path: BSLSyncClient
       - uses: actions/setup-go@v5

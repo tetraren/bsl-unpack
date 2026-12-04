@@ -5,7 +5,7 @@
 [![Windows x64](https://img.shields.io/badge/OS-Windows%20x64-0078d4)](#как-собрать-самому)
 [![Go + Rust](https://img.shields.io/badge/Stack-Go%20%2B%20Rust-00add8)](#как-собрать-самому)
 
-Используется в составе **[1c-bsl-mcp-suite](https://github.com/tetraren/1c-bsl-mcp-suite)** и **[BSLSyncClient](https://github.com/tetraren/BSLSyncClient)** для прямого подключения `.cf` / `.cfe` к ИИ-агентам.
+Используется в составе **[1c-bsl-mcp-suite](https://github.com/tetraren/1c-bsl-mcp-suite)** и **[bsl-sync-client](https://github.com/tetraren/bsl-sync-client)** для прямого подключения `.cf` / `.cfe` к ИИ-агентам.
 
 ---
 

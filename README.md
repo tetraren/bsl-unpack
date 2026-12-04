@@ -87,7 +87,7 @@ go test ./...
 
 ## Благодарности и лицензия
 
-- **[ibcmd-rs](https://github.com/khorevaa/ibcmd-rs)** - ядро декодирования контейнеров 1С на Rust.
+- **[Untru/ibcmd-rs](https://github.com/Untru/ibcmd-rs)** - ядро декодирования контейнеров 1С на Rust.
 - **Saby / v8unpack** - документация и исследования внутреннего бинарного формата `.cf` / `.cfe`.
 - **[1c-syntax/bsl-language-server](https://github.com/1c-syntax/bsl-language-server)** - последующий анализ распакованного кода BSL.
 

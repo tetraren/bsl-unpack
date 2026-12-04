@@ -26,12 +26,13 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: BSLunpack/go.mod
+          cache-dependency-path: BSLunpack/go.sum
       - name: Test and build bslunpack.exe
         shell: pwsh
         run: |
           Push-Location BSLunpack
           go test ./...
-          .\build.ps1
+          .\build.ps1 -SkipEngine
           $sha = (Get-FileHash -Algorithm SHA256 dist\bslunpack.exe).Hash.ToLowerInvariant()
           "$sha *bslunpack.exe" | Set-Content -Encoding ASCII dist\bslunpack.exe.sha256
           Pop-Location

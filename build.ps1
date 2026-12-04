@@ -1,26 +1,49 @@
-param([string]$GoExecutable='go', [string]$OutputDirectory=(Join-Path $PSScriptRoot 'dist'),
-      [string]$CodecArchives, [string]$EngineArchive, [string]$EngineSource,
-      [string]$PythonExecutable='python', [string]$CargoExecutable='cargo')
-$ErrorActionPreference='Stop'
+﻿param(
+    [string]$GoExecutable = 'go',
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'dist'),
+    [string]$EngineBinary = '',
+    [switch]$BuildEngine,
+    [string]$CargoExecutable = 'cargo'
+)
+$ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath $PSScriptRoot
 try {
     [void][IO.Directory]::CreateDirectory($OutputDirectory)
-    if ($CodecArchives -or $EngineArchive -or $EngineSource) {
-        if (!$CodecArchives -or !$EngineArchive -or !$EngineSource) {
-            throw 'Укажите -CodecArchives, -EngineArchive и -EngineSource'
+    $engineDstDir = Join-Path $OutputDirectory 'codec\engine'
+    $engineDst = Join-Path $engineDstDir 'ibcmd-rs.exe'
+    $ibcmdRepo = Join-Path (Split-Path -Parent $PSScriptRoot) 'ibcmd-rs'
+
+    if ($BuildEngine) {
+        if (!(Test-Path -LiteralPath (Join-Path $ibcmdRepo 'Cargo.toml'))) {
+            throw "Не найден репозиторий ibcmd-rs: $ibcmdRepo"
         }
-        & $PythonExecutable -B -c "import sys,runpy;sys.path.insert(0,'codec');runpy.run_path('codec/build_runtime.py',run_name='__main__')" $CodecArchives $EngineArchive $EngineSource (Join-Path $OutputDirectory 'codec') --cargo $CargoExecutable
-        if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать комплект кодека' }
-    } elseif (!(Test-Path -LiteralPath (Join-Path $OutputDirectory 'codec/engine/ibcmd-rs.exe'))) {
-        throw 'Для первой сборки укажите -CodecArchives, -EngineArchive и -EngineSource'
+        & $CargoExecutable build --manifest-path (Join-Path $ibcmdRepo 'Cargo.toml') --release --bin ibcmd-rs
+        if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать ibcmd-rs.exe' }
+        $EngineBinary = Join-Path $ibcmdRepo 'target\release\ibcmd-rs.exe'
+    } elseif (!$EngineBinary) {
+        $candidate = Join-Path $ibcmdRepo 'target\release\ibcmd-rs.exe'
+        if (Test-Path -LiteralPath $candidate) {
+            $EngineBinary = $candidate
+        }
     }
+
+    if ($EngineBinary) {
+        if (!(Test-Path -LiteralPath $EngineBinary)) {
+            throw "Не найден ibcmd-rs.exe: $EngineBinary"
+        }
+        # Clean legacy Python runtime if present in dist/codec
+        $codecDir = Join-Path $OutputDirectory 'codec'
+        if (Test-Path -LiteralPath $codecDir) {
+            Get-ChildItem -LiteralPath $codecDir -Force | Where-Object { $_.Name -ne 'engine' } | Remove-Item -Recurse -Force
+        }
+        [void][IO.Directory]::CreateDirectory($engineDstDir)
+        Copy-Item -LiteralPath $EngineBinary -Destination $engineDst -Force
+    } elseif (!(Test-Path -LiteralPath $engineDst)) {
+        throw 'Не найден ibcmd-rs.exe. Укажите -EngineBinary или -BuildEngine.'
+    }
+
     & $GoExecutable build -mod=readonly -trimpath -ldflags '-s -w' -o (Join-Path $OutputDirectory 'bslunpack.exe') ./cmd/bslunpack
     if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать bslunpack.exe' }
-    if (!$CodecArchives) {
-        foreach ($scriptName in 'xml_codec.py', 'storage.py', 'forms851.py') {
-            Copy-Item -LiteralPath (Join-Path $PSScriptRoot "codec/$scriptName") -Destination (Join-Path $OutputDirectory "codec/$scriptName") -Force
-        }
-    }
 } finally {
     Pop-Location
 }

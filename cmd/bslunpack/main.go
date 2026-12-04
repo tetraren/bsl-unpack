@@ -14,7 +14,7 @@ import (
 	"bsl-sync-client/projectindex"
 )
 
-const usage = "bslunpack <CF/CFE> [--use-cache] [--force]\nbslunpack <папка проекта> [--force]\nРезультат создаётся рядом с исходным файлом или папкой.\nbslunpack unpack <CF/CFE> <проект> [--use-cache]\nbslunpack pack <проект> <CF/CFE> [--force]\nbslunpack reindex <проект>\nОбщие ключи: --db <SQLite> --json-progress\nbslunpack export-xml <CF/CFE> <новая папка> [--json-progress]\nbslunpack extract <CF/CFE> <новая папка> <путь файла>... [--json-progress]"
+const usage = "bslunpack <CF/CFE> [--use-cache] [--ignore-errors] [--force]\nbslunpack <папка проекта> [--force]\nРезультат создаётся рядом с исходным файлом или папкой.\nbslunpack unpack <CF/CFE> <проект> [--use-cache] [--ignore-errors]\nbslunpack pack <проект> <CF/CFE> [--force]\nbslunpack reindex <проект>\nОбщие ключи: --db <SQLite> --json-progress\nbslunpack export-xml <CF/CFE> <новая папка> [--ignore-errors] [--json-progress]\nbslunpack extract <CF/CFE> <новая папка> <путь файла>... [--json-progress]"
 
 func run(ctx context.Context, args []string, in io.Reader, out, diagnostics io.Writer) int {
 	if len(args) == 0 {

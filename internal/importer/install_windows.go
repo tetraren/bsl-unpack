@@ -24,12 +24,14 @@ import (
 var ErrConflict = errors.New("конфликт: пересчитайте локальный индекс и проверьте рабочий файл")
 
 type Stats struct {
-	Created int `json:"created"`
-	Changed int `json:"changed"`
-	Removed int `json:"removed"`
-	Skipped int `json:"skipped"`
-	Cached  int `json:"cached"`
-	Kept    int `json:"kept_local"`
+	Created       int      `json:"created"`
+	Changed       int      `json:"changed"`
+	Removed       int      `json:"removed"`
+	Skipped       int      `json:"skipped"`
+	Cached        int      `json:"cached"`
+	Kept          int      `json:"kept_local"`
+	SkippedErrors int      `json:"skipped_errors,omitempty"`
+	ErrorDetails  []string `json:"error_details,omitempty"`
 }
 
 func token() string { var salt [16]byte; rand.Read(salt[:]); return hex.EncodeToString(salt[:]) }
@@ -339,7 +341,7 @@ func Apply(ctx context.Context, db *sql.DB, dbPath, folder, decoded, identity st
 	if err != nil {
 		return s, err
 	}
-	if _, err = tx.Exec("INSERT INTO unpack_project VALUES(?,?,?) ON CONFLICT(root_id) DO UPDATE SET pending=excluded.pending", id, identity, manifest); err == nil {
+	if _, err = tx.Exec("INSERT INTO unpack_project(root_id,identity,pending) VALUES(?,?,?) ON CONFLICT(root_id) DO UPDATE SET pending=excluded.pending", id, identity, manifest); err == nil {
 		_, err = tx.Exec("UPDATE local_project SET complete=0,generation=generation+1 WHERE root_id=?", id)
 	}
 	if err != nil {
@@ -431,7 +433,7 @@ func Apply(ctx context.Context, db *sql.DB, dbPath, folder, decoded, identity st
 		return s, err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec("UPDATE unpack_project SET pending='' WHERE root_id=?", id); err != nil {
+	if _, err = tx.Exec("UPDATE unpack_project SET pending='', partial_errors=0, partial_summary='' WHERE root_id=?", id); err != nil {
 		return s, err
 	}
 	if _, err = tx.Exec("UPDATE local_project SET complete=1 WHERE root_id=?", id); err != nil {

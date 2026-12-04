@@ -2,16 +2,17 @@ package main
 
 import (
 	"bsl-sync-client/projectindex"
+	"bslunpack/internal/codec"
 	"bslunpack/internal/importer"
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -97,7 +98,7 @@ func convert(ctx context.Context, args []string, in io.Reader, out, diag io.Writ
 		args = args[1:]
 	}
 	var names []string
-	var cache, force, structured bool
+	var cache, force, structured, ignoreErrors bool
 	for i := 0; i < len(args); i++ {
 		switch {
 		case args[i] == "--db" && i+1 < len(args):
@@ -111,6 +112,8 @@ func convert(ctx context.Context, args []string, in io.Reader, out, diag io.Writ
 			dbPath = args[i][5:]
 		case args[i] == "--use-cache" && (auto || op == "unpack"):
 			cache = true
+		case args[i] == "--ignore-errors" && (auto || op == "unpack"):
+			ignoreErrors = true
 		case args[i] == "--force" && (auto || op == "pack"):
 			force = true
 		case args[i] == "--json-progress":
@@ -146,6 +149,10 @@ func convert(ctx context.Context, args []string, in io.Reader, out, diag io.Writ
 		}
 		if cache && op != "unpack" {
 			fmt.Fprintln(diag, "--use-cache применяется при распаковке")
+			return 2
+		}
+		if ignoreErrors && op != "unpack" {
+			fmt.Fprintln(diag, "--ignore-errors применяется при распаковке")
 			return 2
 		}
 	}
@@ -214,6 +221,11 @@ func convert(ctx context.Context, args []string, in io.Reader, out, diag io.Writ
 			return 2
 		}
 	}
+	enginePath, e := codec.FindEngine(home)
+	if e != nil {
+		fmt.Fprintln(diag, e)
+		return 3
+	}
 	db, e := projectindex.Open(dbPath)
 	if e != nil {
 		fmt.Fprintln(diag, e)
@@ -226,40 +238,6 @@ func convert(ctx context.Context, args []string, in io.Reader, out, diag io.Writ
 		return 4
 	}
 	defer unlock()
-	if op == "pack" {
-		var pending bool
-		if e = db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM unpack_project WHERE pending<>'')").Scan(&pending); e != nil || pending {
-			fmt.Fprintln(diag, "Проверьте состояние SQLite и завершите прерванный импорт перед сборкой")
-			return 4
-		}
-		project, e := os.OpenRoot(folder)
-		if e != nil {
-			fmt.Fprintln(diag, e)
-			return 2
-		}
-		id, e := projectindex.FolderID(project)
-		project.Close()
-		if e != nil {
-			fmt.Fprintln(diag, e)
-			return 2
-		}
-		release, e := importer.Lock(id)
-		if e != nil {
-			fmt.Fprintln(diag, e)
-			return 4
-		}
-		defer release()
-	}
-	if e = os.MkdirAll(filepath.Dir(dst), 0700); e != nil {
-		fmt.Fprintln(diag, e)
-		return 1
-	}
-	tmp, e := os.MkdirTemp(filepath.Dir(dst), ".bslunpack-tmp-")
-	if e != nil {
-		fmt.Fprintln(diag, e)
-		return 1
-	}
-	defer os.RemoveAll(tmp)
 	enc := json.NewEncoder(out)
 	notify := func(stage string) {
 		if structured {
@@ -267,69 +245,142 @@ func convert(ctx context.Context, args []string, in io.Reader, out, diag io.Writ
 		}
 	}
 	notify(op)
-	candidate := filepath.Join(tmp, "xml")
-	if op == "pack" {
-		candidate = filepath.Join(tmp, "output"+ext)
+
+	if op == "unpack" {
+		if e = os.MkdirAll(filepath.Dir(dst), 0700); e != nil {
+			fmt.Fprintln(diag, e)
+			return 1
+		}
+		stats, e := importer.ApplyStream(ctx, importer.StreamOptions{
+			DB:           db,
+			DBPath:       dbPath,
+			Folder:       folder,
+			EnginePath:   enginePath,
+			Container:    src,
+			Ext:          ext,
+			UseCache:     cache,
+			CreateOnly:   createOnly,
+			IgnoreErrors: ignoreErrors,
+			Progress:     notify,
+		})
+		if e != nil {
+			fmt.Fprintln(diag, e)
+			if errors.Is(e, importer.ErrConflict) {
+				return 4
+			}
+			if ctx.Err() != nil {
+				return 6
+			}
+			return 3
+		}
+		if structured {
+			enc.Encode(struct {
+				Event string `json:"event"`
+				importer.Stats
+			}{"result", stats})
+		} else {
+			fmt.Fprintf(out, "Новых %d, изменено %d, удалено %d, пропущено %d, из кэша %d, сохранено локальных %d\n",
+				stats.Created, stats.Changed, stats.Removed, stats.Skipped, stats.Cached, stats.Kept)
+			if stats.SkippedErrors > 0 {
+				for _, line := range stats.ErrorDetails {
+					fmt.Fprintf(diag, "Ошибка при распаковке: %s. Файл пропущен.\n", line)
+				}
+				fmt.Fprintf(diag, "Внимание: пропущено ошибок декодирования: %d (часть метаданных может отсутствовать до полной распаковки без ошибок)\n", stats.SkippedErrors)
+			}
+		}
+		return 0
 	}
-	runtime := filepath.Join(home, "codec")
-	cmd := exec.CommandContext(ctx, filepath.Join(runtime, "python.exe"), "-B", "-X", "utf8", filepath.Join(runtime, "xml_codec.py"), op, src, candidate, tmp, filepath.Join(runtime, "engine", "ibcmd-rs.exe"), "--db", dbPath)
-	cmd.Dir = tmp
-	cmd.Env = append(os.Environ(), "TEMP="+tmp, "TMP="+tmp, "TMPDIR="+tmp)
-	cmd.Stderr = diag
-	if e = cmd.Run(); e != nil {
+
+	// op == "pack"
+	var pending bool
+	if e = db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM unpack_project WHERE pending<>'')").Scan(&pending); e != nil || pending {
+		fmt.Fprintln(diag, "Проверьте состояние SQLite и завершите прерванный импорт перед сборкой")
+		return 4
+	}
+	_, kind, e := readConfiguration(folder)
+	if e != nil {
+		fmt.Fprintln(diag, e)
+		return 3
+	}
+	if kind != ext {
+		fmt.Fprintln(diag, "Тип проекта не соответствует запрошенному CF/CFE")
+		return 3
+	}
+	project, e := os.OpenRoot(folder)
+	if e != nil {
+		fmt.Fprintln(diag, e)
+		return 2
+	}
+	id, e := projectindex.FolderID(project)
+	project.Close()
+	if e != nil {
+		fmt.Fprintln(diag, e)
+		return 2
+	}
+	var partialErrors int
+	var partialSummary string
+	if e = db.QueryRowContext(ctx, "SELECT partial_errors,partial_summary FROM unpack_project WHERE root_id=?", id).Scan(&partialErrors, &partialSummary); e != nil && !errors.Is(e, sql.ErrNoRows) {
+		fmt.Fprintln(diag, e)
+		return 5
+	}
+	if partialErrors > 0 {
+		warnMsg := fmt.Sprintf("Внимание: проект был распакован не полностью (пропущено ошибок: %d), часть метаданных может отсутствовать.", partialErrors)
+		fmt.Fprintln(diag, warnMsg)
+		if partialSummary != "" {
+			fmt.Fprintln(diag, partialSummary)
+		}
+		if structured {
+			enc.Encode(map[string]any{
+				"event":          "warning",
+				"message":        warnMsg,
+				"partial_errors": partialErrors,
+			})
+		}
+	}
+	release, e := importer.Lock(id)
+	if e != nil {
+		fmt.Fprintln(diag, e)
+		return 4
+	}
+	defer release()
+
+	if e = os.MkdirAll(filepath.Dir(dst), 0700); e != nil {
+		fmt.Fprintln(diag, e)
+		return 1
+	}
+	tmpOut, e := os.CreateTemp(filepath.Dir(dst), ".bslunpack-out-*"+ext)
+	if e != nil {
+		fmt.Fprintln(diag, e)
+		return 1
+	}
+	candidate := tmpOut.Name()
+	tmpOut.Close()
+	os.Remove(candidate) // ibcmd-rs bootstrap creates a fresh output file
+	defer os.Remove(candidate)
+
+	if e = codec.Pack(ctx, enginePath, folder, candidate, dbPath); e != nil {
 		fmt.Fprintln(diag, e)
 		if ctx.Err() != nil {
 			return 6
 		}
 		return 3
 	}
-	var stats importer.Stats
-	if op == "unpack" {
-		notify("index")
-		id, _, err := readConfiguration(candidate)
-		if err != nil {
-			fmt.Fprintln(diag, err)
-			return 3
-		}
-		if createOnly {
-			e = os.Mkdir(dst, 0700)
-		} else {
-			e = os.MkdirAll(dst, 0700)
-		}
-		if e == nil {
-			var i os.FileInfo
-			i, e = os.Lstat(dst)
-			if e == nil && projectindex.IsLink(i) {
-				e = errors.New("папка проекта является ссылкой")
-			}
-		}
-		if e == nil {
-			stats, e = importer.Apply(ctx, db, dbPath, folder, candidate, ext+":"+id, cache)
-		}
-	} else if force {
+	if force {
 		e = os.Rename(candidate, dst)
 	} else {
 		e = os.Link(candidate, dst)
 	}
 	if e != nil {
 		fmt.Fprintln(diag, e)
-		if errors.Is(e, importer.ErrConflict) {
-			return 4
-		}
-		if ctx.Err() != nil {
-			return 6
-		}
 		return 1
 	}
 	if structured {
 		enc.Encode(struct {
 			Event string `json:"event"`
 			importer.Stats
-		}{"result", stats})
-	} else if op == "pack" {
-		fmt.Fprintln(out, dst)
+		}{"result", importer.Stats{}})
 	} else {
-		fmt.Fprintf(out, "Новых %d, изменено %d, удалено %d, пропущено %d, из кэша %d, сохранено локальных %d\n", stats.Created, stats.Changed, stats.Removed, stats.Skipped, stats.Cached, stats.Kept)
+		fmt.Fprintln(out, dst)
 	}
 	return 0
 }

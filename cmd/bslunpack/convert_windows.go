@@ -98,6 +98,7 @@ func convert(ctx context.Context, args []string, in io.Reader, out, diag io.Writ
 		args = args[1:]
 	}
 	var names []string
+	var platform string
 	var cache, force, structured, ignoreErrors bool
 	for i := 0; i < len(args); i++ {
 		switch {
@@ -110,6 +111,15 @@ func convert(ctx context.Context, args []string, in io.Reader, out, diag io.Writ
 			}
 		case strings.HasPrefix(args[i], "--db="):
 			dbPath = args[i][5:]
+		case args[i] == "--platform" && i+1 < len(args) && (auto || op == "pack"):
+			i++
+			platform = args[i]
+			if platform == "" || strings.HasPrefix(platform, "--") {
+				fmt.Fprintln(diag, usage)
+				return 2
+			}
+		case strings.HasPrefix(args[i], "--platform=") && (auto || op == "pack"):
+			platform = strings.TrimPrefix(args[i], "--platform=")
 		case args[i] == "--use-cache" && (auto || op == "unpack"):
 			cache = true
 		case args[i] == "--ignore-errors" && (auto || op == "unpack"):
@@ -358,7 +368,7 @@ func convert(ctx context.Context, args []string, in io.Reader, out, diag io.Writ
 	os.Remove(candidate) // ibcmd-rs bootstrap creates a fresh output file
 	defer os.Remove(candidate)
 
-	if e = codec.Pack(ctx, enginePath, folder, candidate, dbPath); e != nil {
+	if e = codec.PackWithPlatform(ctx, enginePath, folder, candidate, dbPath, platform); e != nil {
 		fmt.Fprintln(diag, e)
 		if ctx.Err() != nil {
 			return 6

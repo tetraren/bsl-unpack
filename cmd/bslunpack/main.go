@@ -14,7 +14,7 @@ import (
 	"bsl-sync-client/projectindex"
 )
 
-const usage = "bslunpack <CF/CFE> [--use-cache] [--ignore-errors] [--force]\nbslunpack <папка проекта> [--force]\nРезультат создаётся рядом с исходным файлом или папкой.\nbslunpack unpack <CF/CFE> <проект> [--use-cache] [--ignore-errors]\nbslunpack pack <проект> <CF/CFE> [--force]\nbslunpack reindex <проект>\nОбщие ключи: --db <SQLite> --json-progress\nbslunpack export-xml <CF/CFE> <новая папка> [--ignore-errors] [--json-progress]\nbslunpack extract <CF/CFE> <новая папка> <путь файла>... [--json-progress]"
+const usage = "bslunpack <CF/CFE> [--use-cache] [--ignore-errors] [--force]\nbslunpack <папка проекта> [--force]\nРезультат создаётся рядом с исходным файлом или папкой.\nbslunpack unpack <CF/CFE> <проект> [--use-cache] [--ignore-errors]\nbslunpack pack <проект> <CF/CFE> [--platform <версия>] [--force]\nbslunpack patch <проект> <CF/CFE> --list-file <файл> [--merge-settings <файл>] [--platform <версия>] [--force]\nbslunpack reindex <проект>\nОбщие ключи: --db <SQLite> --json-progress\nbslunpack export-xml <CF/CFE> <новая папка> [--ignore-errors] [--json-progress]\nbslunpack extract <CF/CFE> <новая папка> <путь файла>... [--json-progress]"
 
 func run(ctx context.Context, args []string, in io.Reader, out, diagnostics io.Writer) int {
 	if len(args) == 0 {
@@ -27,6 +27,9 @@ func run(ctx context.Context, args []string, in io.Reader, out, diagnostics io.W
 	}
 	if args[0] == "extract" || args[0] == "export-xml" {
 		return exportXML(ctx, args[0], args[1:], out, diagnostics)
+	}
+	if args[0] == "patch" {
+		return patchCommand(ctx, args[1:], out, diagnostics)
 	}
 	if args[0] != "reindex" {
 		return convert(ctx, args, in, out, diagnostics)

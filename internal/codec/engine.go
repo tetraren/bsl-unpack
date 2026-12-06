@@ -98,6 +98,49 @@ func ClassifyReportEntry(entry ReportEntry) EntryClass {
 type StreamExportOptions struct {
 	OnlyFiles    []string
 	IgnoreErrors bool
+	Platform     string
+}
+
+const (
+	DefaultPlatform = "8.3.27"
+	Platform851     = "8.5.1"
+)
+
+// DetectPlatform inspects Configuration.xml's root MetaDataObject version attribute
+// using the same rule as ibcmd-rs: XML 2.21 maps to 8.5.1, otherwise 8.3.27.
+func DetectPlatform(sourceDir string) string {
+	f, err := os.Open(filepath.Join(sourceDir, "Configuration.xml"))
+	if err != nil {
+		return DefaultPlatform
+	}
+	defer f.Close()
+	dec := xml.NewDecoder(f)
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return DefaultPlatform
+		}
+		if start, ok := tok.(xml.StartElement); ok {
+			for _, attr := range start.Attr {
+				if attr.Name.Local == "version" {
+					if strings.TrimSpace(attr.Value) == "2.21" {
+						return Platform851
+					}
+					return DefaultPlatform
+				}
+			}
+			return DefaultPlatform
+		}
+	}
+}
+
+// ResolvePlatform returns override when explicitly set, otherwise detects the
+// platform from sourceDir's Configuration.xml.
+func ResolvePlatform(sourceDir, override string) string {
+	if trimmed := strings.TrimSpace(override); trimmed != "" {
+		return trimmed
+	}
+	return DetectPlatform(sourceDir)
 }
 
 // ReportEntry is one storage entry from ibcmd-rs's export report.
@@ -484,7 +527,11 @@ func StreamExportWithOptions(
 	opts StreamExportOptions,
 	onFile func(relPath string, data []byte) error,
 ) (*ExportReport, error) {
-	args := []string{"cf", "export", containerPath, "_stream", "--platform", "8.5.1", "--stream-stdout"}
+	platform := strings.TrimSpace(opts.Platform)
+	if platform == "" {
+		platform = Platform851
+	}
+	args := []string{"cf", "export", containerPath, "_stream", "--platform", platform, "--stream-stdout"}
 	for _, rel := range opts.OnlyFiles {
 		args = append(args, "--only-file", rel)
 	}
@@ -734,6 +781,13 @@ func RunCFCommand(ctx context.Context, enginePath string, cfArgs ...string) (*Ex
 // bootstrap + cf verify, then verifies roundtrip integrity in memory via
 // StreamExport without writing temporary verification files to disk.
 func Pack(ctx context.Context, enginePath, sourceDir, outputFile, dbPath string) error {
+	return PackWithPlatform(ctx, enginePath, sourceDir, outputFile, dbPath, "")
+}
+
+// PackWithPlatform builds a CF/CFE container using an explicit platform version
+// or auto-detected version from Configuration.xml when platform is empty.
+func PackWithPlatform(ctx context.Context, enginePath, sourceDir, outputFile, dbPath, platform string) error {
+	resolvedPlatform := ResolvePlatform(sourceDir, platform)
 	// Build a lightweight filtered hardlink view so .git, .deleted, sync.db, etc.
 	// never reach ibcmd-rs bootstrap, and reject symlinks/reparse points.
 	tmpView, err := os.MkdirTemp(filepath.Dir(outputFile), ".bslunpack-pack-")
@@ -807,7 +861,7 @@ func Pack(ctx context.Context, enginePath, sourceDir, outputFile, dbPath string)
 		return err
 	}
 
-	if _, err := RunCFCommand(ctx, enginePath, "bootstrap", tmpView, outputFile, "--base-free", "--platform", "8.5.1", "--revision", "format15"); err != nil {
+	if _, err := RunCFCommand(ctx, enginePath, "bootstrap", tmpView, outputFile, "--base-free", "--platform", resolvedPlatform, "--revision", "format15"); err != nil {
 		return err
 	}
 	if _, err := RunCFCommand(ctx, enginePath, "verify", outputFile); err != nil {
@@ -815,7 +869,31 @@ func Pack(ctx context.Context, enginePath, sourceDir, outputFile, dbPath string)
 	}
 
 	// Stream-verify roundtrip integrity in memory (no temp directory on disk).
-	return verifyRoundtripStreaming(ctx, enginePath, outputFile, sourceDir, sourceFiles)
+	return verifyRoundtripStreaming(ctx, enginePath, outputFile, sourceDir, sourceFiles, resolvedPlatform)
+}
+
+// BuildPatchCFArgs builds the `ibcmd-rs cf ...` arguments for partial bootstrap.
+func BuildPatchCFArgs(sourceDir, outputFile, listFile, mergeSettingsFile, platform string) []string {
+	args := []string{"bootstrap", "--partial", "--platform", platform, "--list-file", listFile}
+	if mergeSettingsFile != "" {
+		args = append(args, "--merge-settings", mergeSettingsFile)
+	}
+	return append(args, sourceDir, outputFile)
+}
+
+// Patch builds a partial CF/CFE patch and optional MergeSettings.xml using
+// `ibcmd-rs cf bootstrap --partial`, then verifies the resulting container.
+// It returns the resolved platform version used for compilation.
+func Patch(ctx context.Context, enginePath, sourceDir, outputFile, listFile, mergeSettingsFile, platform string) (string, error) {
+	resolvedPlatform := ResolvePlatform(sourceDir, platform)
+	cfArgs := BuildPatchCFArgs(sourceDir, outputFile, listFile, mergeSettingsFile, resolvedPlatform)
+	if _, err := RunCFCommand(ctx, enginePath, cfArgs...); err != nil {
+		return resolvedPlatform, err
+	}
+	if _, err := RunCFCommand(ctx, enginePath, "verify", outputFile); err != nil {
+		return resolvedPlatform, err
+	}
+	return resolvedPlatform, nil
 }
 
 func copyFile(src, dst string) error {
@@ -835,7 +913,7 @@ func copyFile(src, dst string) error {
 	return err
 }
 
-func verifyRoundtripStreaming(ctx context.Context, enginePath, containerPath, sourceDir string, sourceFiles map[string]string) error {
+func verifyRoundtripStreaming(ctx context.Context, enginePath, containerPath, sourceDir string, sourceFiles map[string]string, platform string) error {
 	viewPath, versions, cleanup, err := AdaptContainer(ctx, containerPath)
 	if err != nil {
 		return err
@@ -926,7 +1004,9 @@ func verifyRoundtripStreaming(ctx context.Context, enginePath, containerPath, so
 		}()
 	}
 
-	report, streamErr := StreamExport(ctx, enginePath, viewPath, nil, func(rel string, data []byte) error {
+	report, streamErr := StreamExportWithOptions(ctx, enginePath, viewPath, StreamExportOptions{
+		Platform: platform,
+	}, func(rel string, data []byte) error {
 		if hasErr() {
 			return firstErr
 		}

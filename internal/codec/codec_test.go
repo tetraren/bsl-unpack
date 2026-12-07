@@ -108,6 +108,53 @@ func TestBuildExtensionConfigDumpInfo(t *testing.T) {
 	}
 }
 
+func TestBuildExtensionConfigDumpInfoChildCommandModule(t *testing.T) {
+	catXML := []byte("\xef\xbb\xbf<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" +
+		"<MetaDataObject xmlns=\"http://v8.1c.ru/8.3/MDClasses\">\r\n" +
+		"\t<Catalog uuid=\"cab84b9c-3319-4b36-861c-ea11acf2fdee\">\r\n" +
+		"\t\t<Properties><Name>ПунктыНазначения</Name></Properties>\r\n" +
+		"\t\t<ChildObjects>\r\n" +
+		"\t\t\t<Command uuid=\"bb41b2f1-2c84-4e2e-bfcd-52e940979614\">\r\n" +
+		"\t\t\t\t<Properties><Name>Автостанции</Name></Properties>\r\n" +
+		"\t\t\t</Command>\r\n" +
+		"\t\t</ChildObjects>\r\n" +
+		"\t</Catalog>\r\n" +
+		"</MetaDataObject>")
+
+	info, ok := ParseMetaDataObject("Catalogs/ПунктыНазначения.xml", catXML)
+	if !ok {
+		t.Fatalf("ParseMetaDataObject failed")
+	}
+	vCat, _ := hex.DecodeString("c16d89b60baf6ec1c59bd4daed526696b51a08ce")
+	vCmd, _ := hex.DecodeString("38a9d5d0e37e2770b012d44788f166a96739da56")
+
+	entries := []ReportEntry{
+		{LogicalName: "cab84b9c-3319-4b36-861c-ea11acf2fdee", Outputs: []string{"Catalogs/ПунктыНазначения.xml"}},
+		{LogicalName: "bb41b2f1-2c84-4e2e-bfcd-52e940979614.2", Outputs: []string{"Catalogs/ПунктыНазначения/Commands/Автостанции/Ext/CommandModule.bsl"}},
+	}
+	versions := map[string][]byte{
+		"cab84b9c-3319-4b36-861c-ea11acf2fdee":   vCat,
+		"bb41b2f1-2c84-4e2e-bfcd-52e940979614.2": vCmd,
+	}
+	objects := map[string]*MetaObjectInfo{
+		"Catalogs/ПунктыНазначения.xml": info,
+	}
+
+	out, err := BuildExtensionConfigDumpInfo(entries, versions, objects)
+	if err != nil {
+		t.Fatalf("BuildExtensionConfigDumpInfo failed: %v", err)
+	}
+	s := string(out)
+	for _, want := range []string{
+		`<Metadata name="Catalog.ПунктыНазначения.Command.Автостанции" id="bb41b2f1-2c84-4e2e-bfcd-52e940979614"/>`,
+		`<Metadata name="Catalog.ПунктыНазначения.Command.Автостанции.CommandModule" id="bb41b2f1-2c84-4e2e-bfcd-52e940979614.2" configVersion="38a9d5d0e37e2770b012d44788f166a96739da56"/>`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("missing expected entry %q in:\n%s", want, s)
+		}
+	}
+}
+
 func TestXMLCanonicalEqual(t *testing.T) {
 	a := []byte(`<Root b="2" a="1"><Child></Child></Root>`)
 	b := []byte("\xef\xbb\xbf" + `<Root a="1" b="2"><Child/></Root>`)

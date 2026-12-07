@@ -217,6 +217,19 @@ func BuildExtensionConfigDumpInfo(entries []ReportEntry, versions map[string][]b
 	})
 
 	names := make(map[string]namedObj, len(objList)+len(entries))
+	parentLabels := make(map[string]string, len(objList)*2)
+	var indexChildren func(children []MetaChild, parentLabel string)
+	indexChildren = func(children []MetaChild, parentLabel string) {
+		for _, ch := range children {
+			rel := parentLabel + "." + ch.Kind + "." + ch.Name
+			if ch.UUID != "" {
+				parentLabels[strings.ToLower(ch.UUID)] = rel
+			}
+			if len(ch.Children) > 0 {
+				indexChildren(ch.Children, rel)
+			}
+		}
+	}
 	for _, obj := range objList {
 		key := strings.ToLower(obj.UUID)
 		var owner *MetaObjectInfo
@@ -239,6 +252,10 @@ func BuildExtensionConfigDumpInfo(entries []ReportEntry, versions map[string][]b
 			label = names[strings.ToLower(owner.UUID)].label + "." + label
 		}
 		names[key] = namedObj{label: label, obj: obj}
+		parentLabels[key] = label
+		if len(obj.Children) > 0 {
+			indexChildren(obj.Children, label)
+		}
 	}
 
 	for _, row := range entries {
@@ -253,7 +270,7 @@ func BuildExtensionConfigDumpInfo(entries []ReportEntry, versions map[string][]b
 		if dot := strings.IndexByte(key, '.'); dot >= 0 {
 			parent = key[:dot]
 		}
-		parentInfo, ok := names[parent]
+		parentLabel, ok := parentLabels[parent]
 		if !ok || len(row.Outputs) == 0 {
 			return nil, fmt.Errorf("неизвестная запись расширения: %s", key)
 		}
@@ -267,7 +284,7 @@ func BuildExtensionConfigDumpInfo(entries []ReportEntry, versions map[string][]b
 		}
 		base := path.Base(best)
 		stem := strings.TrimSuffix(base, path.Ext(base))
-		names[key] = namedObj{label: parentInfo.label + "." + stem, obj: nil}
+		names[key] = namedObj{label: parentLabel + "." + stem, obj: nil}
 	}
 
 	type kv struct {
